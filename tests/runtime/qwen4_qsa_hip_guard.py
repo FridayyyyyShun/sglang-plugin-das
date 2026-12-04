@@ -51,6 +51,8 @@ class _FakeEnvs:
     """模拟 sglang.srt.environ.envs 的 SGLANG_HCU_QSA_PREFILL_KEY_SPAN。"""
 
     def __init__(self, key_span):
+        self.SGLANG_HCU_QSA_PREFILL_MQA_IMPL = mock.Mock()
+        self.SGLANG_HCU_QSA_PREFILL_MQA_IMPL.get.return_value = "split-key"
         self.SGLANG_HCU_QSA_PREFILL_KEY_SPAN = mock.Mock()
         self.SGLANG_HCU_QSA_PREFILL_KEY_SPAN.get.return_value = key_span
         self.SGLANG_HCU_QSA_PREFILL_LOGITS_MIB = mock.Mock()
