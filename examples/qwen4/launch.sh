@@ -10,6 +10,10 @@ tp=${1:?TP size}
 port=${2:?port}
 mode=${3:?Use mtp or no_mtp}
 shift 3
+case "$mode" in
+  mtp|no_mtp) ;;
+  *) printf 'Expected mtp or no_mtp, got %s\n' "$mode" >&2; exit 2 ;;
+esac
 export PYTHONPATH="$adapter_dir:$sglang_dir/python:$plugin_dir"
 export SGLANG_PLUGINS=hcu PYTHONDONTWRITEBYTECODE=1 HCU_SLIMQUANT=0
 export SGLANG_USE_AITER=${SGLANG_USE_AITER:-0}
@@ -25,7 +29,7 @@ export SGLANG_HCU_QSA_PREFILL_MQA_IMPL=${SGLANG_HCU_QSA_PREFILL_MQA_IMPL:-lighto
 export LIGHTOP_MQA_LOGITS_BETA=1
 export SGLANG_HCU_QSA_TRITON_DECODE_MQA=${SGLANG_HCU_QSA_TRITON_DECODE_MQA:-0}
 export SGLANG_QWEN4_LIGHTOP_PREFILL_TOP512=${SGLANG_QWEN4_LIGHTOP_PREFILL_TOP512:-0}
-export SGLANG_QWEN4_HC_COMBINE_NORM=0
+export SGLANG_QWEN4_HC_COMBINE_NORM=${SGLANG_QWEN4_HC_COMBINE_NORM:-0}
 export TRITON_CACHE_DIR="$cache_dir/triton" TVM_FFI_CACHE_DIR="$cache_dir/tvm-ffi"
 spec=()
 if [[ "$mode" == mtp ]]; then
