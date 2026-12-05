@@ -17,6 +17,7 @@
 
 - [2026-12-05：Qwen4 解析器与 QSA MTP 长窗口](#2026-12-05-qwen4-解析器与-qsa-mtp-长窗口)
 - [2026-12-05：Qwen4 HCU 整数据集验收](#2026-12-05-qwen4-hcu-整数据集验收)
+- [2026-12-05：Qwen4 上游评审准备](#2026-12-05-qwen4-上游评审准备)
 
 2026 年 11 月（当前卷）：
 
@@ -6336,3 +6337,19 @@ BF16 专家结果。固定归约布局后，使用实际权重与已采集输入
 
 同一题目、prompt 与 gold target 的顺序指纹为 `5bef149e7181414d40e4b43249047ff88f71f1ceb05389172df15c6f0c6cec99`。逐题对比：tp4_mtp 新答对 8 道、少答对 2 道; tp8_mtp 新答对 10 道、少答对 8 道。 对 TP4 差异题做单发和 16 并发复跑，题 220 的离题续写在 3 次复跑中出现 0 次。
 两条 MTP lane 需在完全相同题集上完成、不新增系统性解析/状态问题，并且相对对照不得下降超过 1 个百分点。该门槛描述这套 benchmark 和部署条件；不意味着两种拓扑逐 token 一致。
+
+
+## 2026-12-05 Qwen4 上游评审准备
+
+新增的原创启动配方、模型配置适配、实验内核与测试按仓库规则登记 Apache-2.0 文件头。
+从 SGLang PR #55182 移植的 detector、兼容类型和 QSA 状态逻辑按源仓、提交和文件摘要
+登记于 [第三方声明](../THIRD_PARTY_NOTICES.md#4-sglang-qwen4-day-0-移植) 和
+[Qwen4 来源合同](../tests/contracts/qwen4_day0_sources.json)。专用 detector 只调整导入；
+离线用例核对逆向还原的原始字节。状态池、graph metadata 和请求适配的分拆不能用
+许可证或代码摘要验证替代实际 TP8、MTP 和图重放验收。
+
+该功能继续使用 SGLang 官方 v0.5.22 作为宿主。Adapter 的 fused QK PDL 保护属于 HIP
+平台兼容，移植的解析协议和 QSA pending ring 属于 Plugin。对应 Adapter 评审以其
+`docs/frameworks/sglang-qwen4.md` 和算子目录为准。上游评审按
+[协作流程](contributing.md#41-合入方式2026-11-03-定两仓一致对齐协作规范-ppt-06)；
+记录本地检查和实际服务留证，组织托管 PR 门禁由评审阶段运行。

@@ -1,3 +1,6 @@
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 """Load released Qwen4 checkpoint configs on the v0.5.22 model API."""
 from copy import deepcopy
 

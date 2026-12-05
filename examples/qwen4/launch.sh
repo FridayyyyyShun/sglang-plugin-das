@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Copyright (c) 2026 Hygon Information Technology Co., Ltd.
+# SPDX-License-Identifier: Apache-2.0
+
 set -euo pipefail
 plugin_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 adapter_dir="${HCU_ADAPTER_SRC:?Set HCU_ADAPTER_SRC to the tested adapter checkout with its runtime installed}"
