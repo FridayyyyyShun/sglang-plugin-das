@@ -6353,3 +6353,7 @@ BF16 专家结果。固定归约布局后，使用实际权重与已采集输入
 `docs/frameworks/sglang-qwen4.md` 和算子目录为准。上游评审按
 [协作流程](contributing.md#41-合入方式2026-11-03-定两仓一致对齐协作规范-ppt-06)；
 记录本地检查和实际服务留证，组织托管 PR 门禁由评审阶段运行。
+
+在 gfx936 八卡真机上验证固定 v0.5.22 和 Adapter/Plugin 组合：TP8 + NEXTN 捕获三段图，
+通过 3,550 / 6,650 token 请求，并用相同指纹跑完 GSM8K 1,319 题（1,278 题正确，
+请求和评分错误为 0）。见 [gfx936 复现和算子边界](../examples/qwen4/README.md#gfx936-verified-tp8--mtp-recipe)。
