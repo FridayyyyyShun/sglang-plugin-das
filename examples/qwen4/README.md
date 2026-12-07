@@ -51,3 +51,30 @@ request/scoring errors or missing answers. The ordered prompt/target fingerprint
 matches the gfx938 run (1,283/1,319; a -0.38 pp difference). No optimization is
 promoted based on this comparison; it is an accuracy and compatibility result,
 not a controlled performance A/B.
+
+## gfx928 (K100_AI): TP8 + MTP
+
+Keep the same BF16 checkpoint, E5M2 KV dtype, context limit, and NEXTN
+configuration. Build the Adapter on the target with
+`AMDGPU_TARGETS=gfx928 MAX_JOBS=8 python3 setup_hip.py build_ext --inplace`.
+Use an Adapter that keeps GDN prefill state recursion on upstream Triton on
+gfx928. The DTK 26.10 AITER CK `blockdim64` path can pass startup before
+failing on the first non-graph prefill with `invalid device function`.
+That fallback is specific to GDN prefill; it does not disable MTP.
+
+The existing Plugin launcher can be used unchanged. AITER W16A16 selected
+its tuned BoltOps/Triton implementation with the TP-local intermediate
+width of 64. QSA used packed BF16 attention for prefill and the compatible
+Triton path for decode. The optional LightOp indexer and native-paged
+decode providers remain gated to their supported architectures and shapes.
+On an eight-card PCIe two-hop topology, the custom AITER IPC AllReduce
+path declines the group and normal RCCL collectives are used.
+
+On kme91 with eight K100_AI cards, official SGLang `baa9befa3815`, the
+`5880aaa55248` Adapter base plus the gfx928 GDN prefill guard, and
+Plugin `bb72ff5872d6`, all three MTP graph modes captured. The model
+returned the expected verification codes for 3,551- and 6,651-token
+prompts. Full GSM8K at concurrency 16 and max_tokens 4096 scored
+**1,279/1,319 (96.97%)** with zero request or scoring errors and no length
+stops. The prompt/target fingerprint matched the gfx936 and gfx938
+reference runs.
