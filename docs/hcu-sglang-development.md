@@ -62,6 +62,7 @@
 
 - [2026-12-01：MiniMax H3 HTTP Spectrum 采样参数](#2026-12-01-minimax-h3-http-spectrum-采样参数)
 - [2026-12-01：SGLang v0.5.23 的 DSA 缓存导入兼容](#2026-12-01-sglang-v0523-的-dsa-缓存导入兼容)
+- [2026-12-03 Qwen GDN LoRA 0.5.22 回移](#2026-12-03-qwen-gdn-lora-0522-回移)
 
 - [附录：布局、操作方式与汇总](#附录布局操作方式与汇总)
 
@@ -6167,7 +6168,10 @@ SGLang v0.5.22 基线为 `baa9bef`，adapter 为 `692a210`，plugin 基线为 `3
 ## HCU SageAttention 公共后端
 
 HCU 显式选择 Sage 时复用 SGLang 的 `SageAttentionBackend` 和定长 `forward`，
-变长调用使用 `sageattn_varlen`，按调用方的尾部 padding 标志清零。
+变长调用使用 `sageattn_varlen`。调用方显式标记尾部补位且原始边界符合约定时，
+只将有效 Q/K/V 和相应边界传入算子，避免补位 K 影响量化均值，再把输出尾段补零。
+普通多文档保留所有有效段。月英 gfx92a BF16 算子验证中，仅改变 63 行补位 K 后，
+513 行有效输出逐元素一致。此结果仅覆盖算子级验证。
 安装与组件配置见[安装说明](installation.md#hcu-sageattention-可选依赖)。
 
 ## 2026-12-01 MiniMax H3 HTTP Spectrum 采样参数
@@ -6281,6 +6285,67 @@ checkpoint 两种模式的 FP32 SSM 与 BF16 Conv 写回均逐位一致。每种
 
 提交前确认两份 kernel 源码分别与实测版本逐字节一致。Windows 上普通与 `python -O` 模式各通过
 10 项 replay 专项，覆盖设备准入、VERIFY 分派和不同 batch 的 COMMIT grid 与编译参数。
+### 2026-12-06 Qwen4-35B-A3B TP2 ReplaySSM
+
+Qwen4 TP2 的新增布局每 rank 为 8 个 Q/K head、16 个 V head、head dim 128，
+Conv 为 4096 通道，SSM 状态为 FP32。启用时沿用
+`--mamba-radix-cache-strategy extra_buffer_lazy --enable-gdn-ssm-replay`。
+按实际 head 数分配 Log4 并计算缓存预算，GDN 提交后沿用现有 PLE 状态写回。
+24 个 V head 的 Qwen3.5 布局继续使用原 launch 参数，Replay 仍需显式启用。
+
+| gfx938 Qwen4 TP2 算子 | 按物理 Graph batch 选择 |
+| --- | --- |
+| FRONT | BS1–8 每个 CTA 处理两个位置。BS9 起处理四个位置，满足对齐且在 Torch Compile 外启用打包访问 |
+| VERIFY | BS1–16 使用延迟归约的 32 行路径。BS17–39 使用普通 32 行，BS40 起使用 64 行，均为 4 个 wave64 |
+| COMMIT | 每个 CTA 32 行、2 个 wave64，按实际请求数写回 |
+
+算子来源为 `hcu_kernel` 的 [58356ff](https://github.com/Zhuwenbopro/hcu_kernel/commit/58356ff4fa37bd9cc97c66f778e5c959dbcaea0d)。
+本分支专项测试在 Windows Python 3.14 普通和 `-O` 模式各通过 13 项，覆盖准入、缓存预算、分派及状态写回顺序。
+L0 与离线导览快照通过。全量测试 275 项，和同环境 release 基线的 2 项失败、62 项错误、
+37 项跳过名单一致。
+先前 nmz26 gfx938 TP2 实验使用 BF16、FP8 E5M2 KV、EAGLE 3/1/4 和固定接受长度 3。
+同输入的双 rank trace 各匹配 18 轮。与原始 `extra_buffer` + 原生 Triton VERIFY 相比，
+Replay 在 C33–35 的相邻 GPU DRAFT 起点间隔缩短约 2.9%–3.4%（TP0 中位数）。
+这组数字来自本次调优的实验部署，当前 release 提交的整套服务复测待执行。
+
+#### gfx936 Qwen4 TP2 算子选路
+
+`gfx936` 上仅对每 rank 16 个 V head 的 Qwen4 布局选择下表参数。BS 为物理 Graph batch。
+
+| 算子 | BS | 参数 |
+| --- | --- | --- |
+| FRONT | 1–8 | 每个 CTA 处理 1 个位置 |
+| FRONT | 9–16 | 每个 CTA 处理 2 个位置 |
+| FRONT | 17–256 | 每个 CTA 处理 4 个位置。Conv 窗口按 4 字节对齐、权重按 8 字节对齐且位于 Torch Compile 外时使用打包访存 |
+| FRONT | 257 起 | 每个 CTA 处理 4 个位置，使用通用访存 |
+| VERIFY | 1–8 | 普通归约，每个 CTA 16 行、4 个 wave64 |
+| VERIFY | 9 起 | 普通归约，每个 CTA 8 行、1 个 wave64 |
+
+FRONT 各档为 2 个 wave64。打包条件不满足时沿用对应 batch 的位置分组与通用访存。
+
+BW47 GPU0 为 BW1000 `gfx936`，开放 80 个 CU，核心/HBM 锁频 1500/1800 MHz。
+独立算子实验使用 Qwen4 TP2 的单 rank 布局、BF16 输入和 FP32 SSM、固定接受长度 3，
+以 PR 原始提交 `9302de67` 的 `gfx936` 路径为对照，用 HIP Graph 和 GPU Events 计时。
+下表的 30 层结果按每层单次算子调用归一化。
+
+| 算子 | 测量范围 | 延迟下降（几何平均） | 代表点原版 → 调优 |
+| --- | --- | ---: | --- |
+| FRONT | 30 层，BS1–64 的 18 个代表点 | 25.1% | BS1 8.14 → 4.02 µs，BS32 13.60 → 11.74 µs |
+| FRONT | 单层，BS1–256 逐点扫描 | 10.6% | |
+| VERIFY | 30 层，BS1–8 逐点配对复测 | 21.3% | BS4 17.586 → 13.128 µs |
+
+选路实验累计通过 1024 组候选与原 PR 路径的逐位对拍及 26 组边界用例。
+最终采用的 VERIFY 小 batch 配置另在 BS1–17 逐点对拍，输出与 delta 均逐位一致。
+VERIFY 与独立 HIP 参考的 FP32 delta 最大绝对差为 `2.38e-7`。将相同的 HIP delta 传给两个 COMMIT
+实现时，14 组 FP32 SSM 和 BF16 Conv 写回逐位一致。
+
+复核使用实验目录 `qwen4-replay-pr196-gfx936-20261206.BTw0yd` 下的 `routes-bw47.json`、
+`model-summary/by_batch.csv`、`final-summary/by_batch.csv` 和 `retest-verify/sweep.csv`。
+上述计时来自独立实验中的路由复扫。集成后直接调用插件的 FRONT、VERIFY launcher，
+在同卡同频下对 BS1、8、9、16、17、32、64、128、255、256、257 做了逐位复验，
+输出、Log4 和状态写回均与原 PR 路径一致。记录见该实验目录内的
+`production-dispatch-jj043U/boundaries/checks.jsonl`。整套服务复测待执行。
+
 
 ## 2026-12-02 MiniMax CP Prefill 的多模态输入
 
@@ -6309,3 +6374,49 @@ BF16 专家结果。固定归约布局后，使用实际权重与已采集输入
 处理完整批次。真机对照和服务复验显式使用了 `SGLANG_MINIMAX_BATCH_INVARIANT_ROUTER=1`。
 插件缺省为 `0`。启动注册回归覆盖缺省、显式 `1` 和显式 `0` 分别搭配原 GEMV 开关的六种
 组合，逐项检查注册目标和绑定参数。[配置说明](configuration.md#minimax-moe-路由精度回放)
+
+## 2026-12-03 Qwen GDN LoRA 0.5.22 回移
+
+宿主基线为 SGLang v0.5.22 `baa9befa3815`，Plugin 基线为 `7bc6d7a7a11d`。本次迁移来源为飞书部署文档中的 `qwen35-gdn-lora-backport.patch`，SHA256 为 `542c2ae76eca3411b5d2662715a7ed6e57a16a475b4b825dc8c5b026e0c7fb35`。
+
+Qwen 模型插件注册时为 LoRA 加载接入分组 `in_proj_qkv` 与 `in_proj_z` 的四切片布局，以及 `in_proj_b` 与 `in_proj_a` 的双切片布局。已有的分离 Q/K/V/Z 和预融合 QKVZ 继续由 SGLang 处理。`in_proj_ba` 复用框架的 LoRA 缓冲区及其 attention TP 分片规则。识别到安装包已经带有飞书补丁的 `_normalize_in_proj_ba` 时，保留安装包的归一化，避免重复展开 LoRA A。
+
+从干净的 0.5.22 环境启用插件即可使用上述权重布局。读取 PEFT 配置时，插件把 `checkpoint-295` 的 `^(model\.language_model(?=\.).*\.(a|b|c))$` 形式展开为模块列表，保留原始配置。启动推导、显式目标子集检查和热加载容量检查共用展开后的列表。原有列表和 `all-linear`、`all` 仍由 SGLang 处理。可在 `--lora-paths` 使用原始 `checkpoint-295` 目录。`--lora-target-modules` 接受空格分隔的模块名，新增可选项为 `in_proj_qkvz`、`in_proj_ba` 与 `out_proj`。
+
+在 BW47 的 SGLang 0.5.22 环境使用独立 Python 进程运行 `tests/runtime/qwen_gdn_lora_cpu.py`。原始权重回移的三项用例在插件和飞书附件上均通过，覆盖 A/B 张量、模块识别和 attention TP 缓冲区。后续补充磁盘和字典配置、12 项展开、目标子集与热加载容量检查、错误输入和参数解析用例。
+
+合入候选基于 `release/sglang_v0.5.22` 的 `823310c13986`。该基线上的 L0、导览快照及 6 项 LoRA 定向测试通过。BW47 容器上的 269 项单测在候选和基线均有 3 个失败、5 个错误、17 项跳过，失败项一致。以 SGLang 0.5.22、HCU Adapter `99df3d`、gfx936 TP2 和 Triton LoRA 复验 Qwen3.6-27B Channel INT8 的 eager 首 token 前向。两个适配器共用同一份合成权重，两张卡均将 `in_proj_qkvz` 与 `in_proj_ba` 加载到 LoRA 缓冲区。三条提示词共完成 27 个请求，每条在 16–17 个相同 token ID 上比较 logprobs，列表版与正则版最大绝对差均为 0，相对基座的最大绝对差为 0.328–0.638。本次使用合成 GDN 权重，真实 `checkpoint-295`、Graph 和 MTP 尚未验收。
+
+## 2026-12-04 Diffusion 在线 FP8 权重粒度与计算分发
+
+在 SGLang v0.5.22 `baa9befa38` 和 adapter `a3c8ead` 上，按配置在普通在线
+FP8 Linear 加载时量化 E4M3FN 权重。`auto` 和 `per_channel` 保存 FP32
+`[N,1]` 权重 scale，`per_tensor` 保存 FP32 标量 scale。`stock` 交给框架选择。
+加载使用 PyTorch 的归约和 dtype 转换。
+
+前向使用 `_supports_fp8(device)` 的缓存结果选择计算路径。FP8 路线按 token
+量化激活，按权重粒度和输入契约选 LightOp 或 PyTorch rowwise scaled MM。
+W8A16 路线以原 BF16/FP16 激活和反量化后的权重执行 `F.linear`。
+已选算子的错误直接传播。完整配置见 [FP8 配置](configuration.md#diffusion-在线-fp8-权重粒度)。
+
+此前的 Qwen-Image-2.1 单卡 BW1100 验证使用 eager、默认 Attention、1024×1024、
+40 steps、CFG=1、batch 1，五组相同 prompt/seed。排除预热后的平均客户端时间
+依次为 BF16 12.890 s、逐张量 FP8 9.691 s、逐通道 FP8 9.616 s、逐通道 W8A16
+13.694 s。三条量化路线相对 BF16 的平均 RGB PSNR 分别为 24.63、25.50、27.64 dB。
+模型基准中使用了独立构建的 channelwise 扩展，W8A16 由测试程序在 gfx938 上
+模拟设备能力触发。此前单层 W8A16 的 BF16/FP16 输出与显式反量化后调用
+`F.linear` 的参考逐位相同。
+
+本次候选在 BW1100 上验证了两条原生 FP8 路线共用同一份设备探针缓存，
+并用能力覆盖验证了 W8A16。使用单独重编译的 LightOp 扩展通过原生算子专项
+22 项（含 Graph replay）。插件 CPU 定向测试 32 项通过、1 项跳过、
+7 个子用例通过。整模型、其他架构和完整 LightOp wheel 尚未复验。
+
+调整默认值后，在 BW1100 上以未设置权重粒度变量的配置通过单层加载和原生
+channelwise GEMM 数值检查。CPU 定向测试 33 项通过、1 项跳过、
+12 个子用例通过。
+
+将量化方案和计算分发独立后，在 BW1100 上分别用逐通道和逐张量权重验证
+LightOp 与 PyTorch 的 FP8 数值对照。通过覆盖能力结果验证两种粒度的 W8A16，
+输出与显式反量化后调用 `F.linear` 逐位相同。CPU 定向测试 34 项通过、
+1 项跳过、11 个子用例通过。整模型尚未复验。
