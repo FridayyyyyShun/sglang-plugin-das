@@ -45,9 +45,10 @@ def register_hooks():
     upstream_mooncake.MooncakeKVManager._should_skip_cp_replicated_state_transfer = mooncake.should_skip_cp_replicated_state_transfer
     HookRegistry.register("sglang.srt.disaggregation.mooncake.conn.MooncakeKVReceiver._register_kv_args",
         mooncake.register_kv_args, HookType.REPLACE)
-    from . import transport_common, transport_mooncake
+    from . import transport_common, transport_mooncake, aux_single_sender
     transport_common.register_hooks()
     transport_mooncake.register_hooks()
+    aux_single_sender.register_hooks()
     HookRegistry.register(
         manager + "transfer_worker", worker.transfer_worker, HookType.REPLACE
     )

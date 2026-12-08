@@ -38,6 +38,7 @@
 
 - [2026-11-20：gfx938 Qwen GDN 门控归一化与 FP8 量化融合](#2026-11-20-gfx938-qwen-gdn-门控归一化与-fp8-量化融合)
 - [2026-11-19：DeepSeek-V4 TopK v2 JIT](#2026-11-19-deepseek-v4-topk-v2-jit)
+- [2026-12-08：PD aux 单发送者（默认关闭）](#2026-12-08-pd-aux-单发送者默认关闭)
 - [2026-11-19：DeepSeek-V4 compression JIT](#2026-11-19-deepseek-v4-compression-jit)
 - [2026-11-20：DeepSeek-V4 PD transfer import](#2026-11-20-deepseek-v4-pd-transfer-import)
 - [2026-11-20：Qwen-Image 2.1 四卡 Ulysses 直收](#2026-11-20-qwen-image-21-四卡-ulysses-直收)
@@ -6420,3 +6421,20 @@ channelwise GEMM 数值检查。CPU 定向测试 33 项通过、1 项跳过、
 LightOp 与 PyTorch 的 FP8 数值对照。通过覆盖能力结果验证两种粒度的 W8A16，
 输出与显式反量化后调用 `F.linear` 逐位相同。CPU 定向测试 34 项通过、
 1 项跳过、11 个子用例通过。整模型尚未复验。
+
+
+## 2026-12-08 PD aux 单发送者（默认关闭）
+
+CP8 的 PD prefill 下，`MooncakeKVManager.send_aux` 让每个 CP rank 各写一遍 aux。
+GLM-5.2 的 trace 显示同一 room 的 8 个 rank 写向完全相同的 10 段目标地址，单请求
+即 80 条 RDMA WRITE 落在同一个 slot 上，多个 DMA 引擎竞争同一 cacheline。
+
+上游 `_should_skip_cp_replicated_state_transfer` 已对 CP 复制的 state 采用「只让
+rank 0 发送」，aux 没有同等处理。插件新增 AROUND hook，在 `send_aux` 入口复用该
+判据：非 0 号 CP rank 直接返回 0，返回语义与上游 `_transfer_data` 一致。TCP aux
+路径，以及 layer-split、cp-tp 共享、page-sharded KV、HCU sharded KDA state 保持
+原有发送。
+
+开关 `SGLANG_HCU_PD_AUX_SINGLE_SENDER` 缺省为 `0`，需显式开启。5 项单测与 L0 门禁
+通过；真实服务的写者计数、精度与性能复验未执行，见
+[验证记录](pd-aux-single-sender-validation-20261208.md)。
