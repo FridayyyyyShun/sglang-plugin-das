@@ -4,7 +4,8 @@ from unittest.mock import Mock, patch
 
 from hcu_sglang.disagg import aux_single_sender as mod
 
-SEND_AUX_ARGS = ("req", 11, [0x1000, 0x2000])
+V0522_ARGS = ("req", 11, [0x1000, 0x2000])
+V100_ARGS = ("req", 11, [0x1000, 0x2000], [64, 64])
 
 
 def manager(cp_rank=0, skip=False):
@@ -14,42 +15,62 @@ def manager(cp_rank=0, skip=False):
 
 
 class AuxSingleSenderTests(unittest.TestCase):
-    def invoke(self, self_obj, on=True, tcp=False):
+    def invoke(self, self_obj, args, on=True, tcp=False):
         original = Mock(return_value=0)
         with patch.object(mod, "_switch_on", return_value=on), patch.object(
             mod, "_tcp_aux_mode", return_value=tcp
         ):
-            rc = mod.around_send_aux(original, self_obj, *SEND_AUX_ARGS)
+            rc = mod.around_send_aux(original, self_obj, *args)
         return rc, original
 
     def test_disabled_by_default_keeps_upstream_call(self):
-        self_obj = manager(cp_rank=3, skip=True)
-        rc, original = self.invoke(self_obj, on=False)
-        original.assert_called_once_with(self_obj, *SEND_AUX_ARGS)
-        self_obj._should_skip_cp_replicated_state_transfer.assert_not_called()
-        self.assertEqual(rc, 0)
+        for args in (V0522_ARGS, V100_ARGS):
+            self_obj = manager(cp_rank=3, skip=True)
+            rc, original = self.invoke(self_obj, args, on=False)
+            original.assert_called_once_with(self_obj, *args)
+            self_obj._should_skip_cp_replicated_state_transfer.assert_not_called()
+            self.assertEqual(rc, 0)
 
     def test_non_zero_cp_rank_skips_the_write(self):
-        self_obj = manager(cp_rank=3, skip=True)
-        rc, original = self.invoke(self_obj)
-        original.assert_not_called()
-        self.assertEqual(rc, 0)
+        for args in (V0522_ARGS, V100_ARGS):
+            self_obj = manager(cp_rank=3, skip=True)
+            rc, original = self.invoke(self_obj, args)
+            original.assert_not_called()
+            self.assertEqual(rc, 0)
 
     def test_cp_rank_zero_keeps_the_write(self):
-        self_obj = manager(cp_rank=0, skip=False)
-        rc, original = self.invoke(self_obj)
-        original.assert_called_once_with(self_obj, *SEND_AUX_ARGS)
-        self.assertEqual(rc, 0)
+        for args in (V0522_ARGS, V100_ARGS):
+            self_obj = manager(cp_rank=0, skip=False)
+            rc, original = self.invoke(self_obj, args)
+            original.assert_called_once_with(self_obj, *args)
+            self.assertEqual(rc, 0)
 
     def test_tcp_aux_path_is_not_skipped(self):
         self_obj = manager(cp_rank=3, skip=True)
-        _, original = self.invoke(self_obj, tcp=True)
-        original.assert_called_once_with(self_obj, *SEND_AUX_ARGS)
+        _, original = self.invoke(self_obj, V0522_ARGS, tcp=True)
+        original.assert_called_once_with(self_obj, *V0522_ARGS)
 
     def test_manager_without_predicate_keeps_the_write(self):
         self_obj = SimpleNamespace(attn_cp_size=8, attn_cp_rank=3)
-        _, original = self.invoke(self_obj)
-        original.assert_called_once_with(self_obj, *SEND_AUX_ARGS)
+        _, original = self.invoke(self_obj, V0522_ARGS)
+        original.assert_called_once_with(self_obj, *V0522_ARGS)
+
+    def test_keyword_call_is_forwarded_unchanged(self):
+        self_obj = manager(cp_rank=0, skip=False)
+        original = Mock(return_value=0)
+        with patch.object(mod, "_switch_on", return_value=True), patch.object(
+            mod, "_tcp_aux_mode", return_value=False
+        ):
+            mod.around_send_aux(
+                original,
+                self_obj,
+                req="req",
+                prefill_aux_index=11,
+                dst_aux_ptrs=[0x1000],
+            )
+        original.assert_called_once_with(
+            self_obj, req="req", prefill_aux_index=11, dst_aux_ptrs=[0x1000]
+        )
 
 
 if __name__ == "__main__":

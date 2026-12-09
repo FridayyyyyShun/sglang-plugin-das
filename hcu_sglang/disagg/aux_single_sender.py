@@ -11,6 +11,10 @@ Opt-in, default off: ``SGLANG_HCU_PD_AUX_SINGLE_SENDER=1``. The predicate is
 ``_should_skip_cp_replicated_state_transfer``, the same one upstream already
 uses for CP-replicated state, so layer-split, cp-tp group sharing, page-sharded
 KV and HCU sharded KDA state keep every owner sending.
+
+The hook forwards ``*args`` unchanged because ``send_aux`` grows parameters
+across releases: v0.5.22/v0.5.23 take ``(req, prefill_aux_index, dst_aux_ptrs)``
+while v1.0.0 adds ``dst_aux_item_lens``.
 """
 from __future__ import annotations
 
@@ -31,15 +35,15 @@ def _tcp_aux_mode() -> bool:
     return envs.SGLANG_MOONCAKE_SEND_AUX_TCP.get()
 
 
-def around_send_aux(original_fn, self, req, prefill_aux_index, dst_aux_ptrs):
+def around_send_aux(original_fn, self, *args, **kwargs):
     if not _switch_on() or _tcp_aux_mode():
-        return original_fn(self, req, prefill_aux_index, dst_aux_ptrs)
+        return original_fn(self, *args, **kwargs)
 
     should_skip = getattr(self, "_should_skip_cp_replicated_state_transfer", None)
     if should_skip is not None and should_skip():
         return 0
 
-    return original_fn(self, req, prefill_aux_index, dst_aux_ptrs)
+    return original_fn(self, *args, **kwargs)
 
 
 def register_hooks() -> None:

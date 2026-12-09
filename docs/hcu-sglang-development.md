@@ -39,6 +39,7 @@
 - [2026-11-20：gfx938 Qwen GDN 门控归一化与 FP8 量化融合](#2026-11-20-gfx938-qwen-gdn-门控归一化与-fp8-量化融合)
 - [2026-11-19：DeepSeek-V4 TopK v2 JIT](#2026-11-19-deepseek-v4-topk-v2-jit)
 - [2026-12-08：PD aux 单发送者（默认关闭）](#2026-12-08-pd-aux-单发送者默认关闭)
+- [2026-12-09：PD aux 单发送者的 v1.0.0 参数兼容](#2026-12-09-pd-aux-单发送者的-v100-参数兼容)
 - [2026-11-19：DeepSeek-V4 compression JIT](#2026-11-19-deepseek-v4-compression-jit)
 - [2026-11-20：DeepSeek-V4 PD transfer import](#2026-11-20-deepseek-v4-pd-transfer-import)
 - [2026-11-20：Qwen-Image 2.1 四卡 Ulysses 直收](#2026-11-20-qwen-image-21-四卡-ulysses-直收)
@@ -6438,3 +6439,18 @@ rank 0 发送」，aux 没有同等处理。插件新增 AROUND hook，在 `send
 开关 `SGLANG_HCU_PD_AUX_SINGLE_SENDER` 缺省为 `0`，需显式开启。5 项单测与 L0 门禁
 通过；真实服务的写者计数、精度与性能复验未执行，见
 [验证记录](pd-aux-single-sender-validation-20261208.md)。
+
+## 2026-12-09 PD aux 单发送者的 v1.0.0 参数兼容
+
+上游 v1.0.0 的 `MooncakeKVManager.send_aux` 在原有 `(req, prefill_aux_index,
+dst_aux_ptrs)` 之后新增 `dst_aux_item_lens`，dst 偏移改用
+`dst_aux_item_lens[i] * req.dst_aux_index`，`_transfer_data` 增加
+`TransferIntent.FOREGROUND`。v1.0.0 仍保留 `send_aux`，也没有按 CP rank 跳过
+的守卫，多写者行为未消除。
+
+已合入的 hook 使用固定形参，在 1.0.0 上会因参数不符抛 `TypeError`。本次把
+AROUND 包装改为 `(original_fn, self, *args, **kwargs)` 原样透传，两种签名都
+可用。上游 v1.0.0 的 PD 入口仍在启动期拒绝，实际生效范围以 0.5.22/0.5.23 为准。
+
+6 项单测通过，覆盖 3 参与 4 参两种调用、关键字调用、默认关闭、rank≠0 跳过、
+rank0 保留发送与 TCP 路径不跳过。L0 门禁 passed。

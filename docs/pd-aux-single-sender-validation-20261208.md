@@ -36,6 +36,7 @@
 | 接线：注册可达 | 新能力必须顶层可达 | `python3 -m unittest tests.test_aux_single_sender -v` | 5 个用例覆盖：默认关闭、rank≠0 跳过、rank0 保留、TCP 路径不跳过、无判据对象回退 | passed | 5 tests OK |
 | 结构门禁 | 仓库强制 | `python3 ci/l0_gate.py` | `status: passed`，1091 个 py 文件 | passed | `{"status":"passed","python_files":1091}` |
 | Hook 应用 | 目标解析与 `_patched` | 需真实 sglang 环境（容器） | `MooncakeKVManager.send_aux in HookRegistry._patched` | pending | 解除条件：在装有 v0.5.23 的 HCU 容器内启动一次服务 |
+| v1.0.0 参数兼容 | v1.0.0 的 `send_aux` 增加 `dst_aux_item_lens`，hook 须原样透传 | `python3 -m unittest tests.test_aux_single_sender -v` | 3 参（v0.5.22/0.5.23）与 4 参（v1.0.0）两种调用均透传，返回值不变 | passed | 6 tests OK |
 | 真实写者计数 | 证明实际分支命中 | 开 PD_AUX trace 跑 CP8 单请求 | 同一 room 只有 `p_cp=0` 的 10 条 WRITE | pending | 解除条件同上 |
 | 精度复验 | 关闭/开启两轮对照 | GSM8K 1319 题 × 2 | 差异在噪声内 | pending | 历史数据来自直接改源码的临时补丁（96.66% → 96.89%，逐题 98.94% 一致），需在本 hook 形态下重跑 |
 | 性能复验 | 9 组负载对照 | 3 case × 并发 1/4/8 | 吞吐差异 ±5% 内 | pending | 历史数据同上（均值 −0.9%），需在本 hook 形态下重跑 |
@@ -49,3 +50,4 @@ not-applicable：本次为插件层改动，未启动服务。e2e 见 §4 pendin
 - 默认关闭，需要显式 `SGLANG_HCU_PD_AUX_SINGLE_SENDER=1`；合入后由使用方按模型/拓扑逐步开启。
 - `send_aux_tcp` 路径不跳过（TCP 模式下 aux 是逐 rank 消息，语义不同）。
 - 真实服务的写者计数、精度、性能三项待补，解除条件已写在 §4。
+- v1.0.0 仍保留 `send_aux` 且无 CP rank 守卫，多写者行为未消除；本 hook 的透传改造使其在 1.0.0 上可用，但 1.0.0 的 PD 入口当前被启动期拒绝，实际生效范围仍以 0.5.22/0.5.23 为准。
