@@ -327,7 +327,7 @@ def _around(implementation):
 
 def after_cli(result, parser):
     if is_hcu() and "--ep-static-dispatch-policy" not in parser._option_string_actions:
-        parser.add_argument("--ep-static-dispatch-policy", dest="hcu_plugin_ep_static_dispatch_policy", choices=("nearest", "locality_fair", "striped", "waterfill"), default=None, help="Choose nearest or locality-fair static replica placement.")
+        parser.add_argument("--ep-static-dispatch-policy", dest="hcu_plugin_ep_static_dispatch_policy", choices=("nearest", "locality_fair", "striped", "waterfill"), default=None, help="Choose the static expert replica placement policy.")
     return result
 
 
