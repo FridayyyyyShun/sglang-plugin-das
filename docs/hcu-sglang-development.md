@@ -8336,3 +8336,10 @@ Decode 仅处理普通解码和目标验证。移除相应开关并重启服务�
 B 比 A1、A2 分别节省 15.5% 和 23.9%。A2 与 B 的页缓存清理耗时较接近。B 只运行一次，缓存状态未完全控制。
 
 另一次 IFB 精度验证使用 Attention DP8、TP8、EP8、DSPARK block 5、完整 Decode Graph、Engram `shared`，并额外适配 MegaMoE 空闲 rank。EvalScope 运行 GSM8K 全集，0-shot、batch 64、温度 0，关闭思考和模拟接受。答对 1,281/1,319 题（97.12%），38 道错题包含 1 道输出截断。未做同配置原版精度对照，不能据此判断精度差值。空闲 rank 适配不在本次提交中。
+## 2026-12-24 MiniMax M3.1 DSpark 的 HIP Verify 初始化
+
+同步 SGLang 1.0.0 发布线 [PR #420](https://github.com/HYGON-AI/sglang-plugin-das/pull/420) 的修复。HCU Adapter 暴露 CUDA 语义时，上游稀疏注意力后端可能跳过 HIP 辅助模块导入和实例初始化。插件仅恢复 `is_hip` 时，Target Verify 捕图会在调用 `_hip.verify_num_draft` 时遇到未定义的 `_hip`。
+
+保留原有 HIP、DSpark 和线性草稿链检查。缺少模块绑定时补齐 `_hip`，对每个需要恢复的实例调用上游 `init_sparse_backend`，初始化成功后设置 `is_hip`。沿用 SGLang 的推测解码参数。
+
+基于 main 的 `6e3d66b`，在 SGLang 1.0.0 和 gfx938 环境运行 MiniMax M3.1 相关单测，60 项通过，覆盖逐实例初始化、非 DSpark 跳过和分叉草稿拒绝。八卡模型捕图和请求验证在 #420 发布线完成，本分支核对修复与测试文件一致，未重复整模测试。
