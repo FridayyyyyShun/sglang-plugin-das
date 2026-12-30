@@ -5,7 +5,10 @@ from __future__ import annotations
 
 from hcu_sglang.layers.quantization import channelwise_fp8, channelwise_int8
 from hcu_sglang.layers.fused_rms_quant import dsv41_qnorm_fp8_operand
+import os
 import functools
+
+_DSV41_FUSED_ATTN_CHAINS = os.environ.get("SGLANG_HCU_DSV41_FUSED_ATTN_CHAINS", "0") == "1"
 import sglang.srt.models.deepseek_v4 as upstream
 from hcu_sglang.utils.detection import is_hcu, is_hcu_native_fp8_supported
 from hcu_sglang.mem_cache.cp_cache_layer_split.deepseek_v4_helpers import (
@@ -929,12 +932,23 @@ class MQALayer(MqaAttentionBase):
                     positions,
                 )
                 return q_out
-            fused_rope_inplace(
-                q[..., -self.qk_rope_head_dim :],
-                None,
-                self.freqs_cis,
-                positions=positions,
-            )
+            if (
+                _DSV41_FUSED_ATTN_CHAINS
+                and q.dtype == torch.bfloat16
+                and q.is_contiguous()
+                and self.head_dim == 512
+                and self.qk_rope_head_dim == 64
+            ):
+                from aiter.ops.dsv41_attn_fused import fast_q_rope_inplace
+
+                fast_q_rope_inplace(q, self.freqs_cis, positions)
+            else:
+                fused_rope_inplace(
+                    q[..., -self.qk_rope_head_dim :],
+                    None,
+                    self.freqs_cis,
+                    positions=positions,
+                )
             if q_out is None:
                 return q
             q_out.copy_(q)
@@ -953,6 +967,7 @@ class MQALayer(MqaAttentionBase):
         attn_backend,
         qkv_a: Optional[torch.Tensor] = None,
         q_rope: Optional[torch.Tensor] = None,
+    kv_pre: Optional[torch.Tensor] = None,
     ) -> None:
         """Fused: rmsnorm + RoPE + write directly to FlashMLA paged cache.
 
@@ -970,7 +985,9 @@ class MQALayer(MqaAttentionBase):
                 layer_id=self.layer_id, swa_k=kv, forward_batch=forward_batch
             )
             return
-        if qkv_a is not None:
+        if kv_pre is not None:
+            kv = kv_pre
+        elif qkv_a is not None:
             kv = qkv_a[..., self.q_lora_rank :]
         else:
             kv, _ = self.wkv(x)
@@ -1366,12 +1383,47 @@ class MQALayer(MqaAttentionBase):
         overlap_layer_split_prefetch: bool = False,
     ) -> Tuple[torch.Tensor, Optional[torch.Tensor]]:
         x_linear = x_quant if x_quant is not None else x
-        if self.fuse_wqa_wkv:
-            qkv_a, _ = self.wqkv_a(x_linear)
-            q_lora = qkv_a[..., : self.q_lora_rank]
-        else:
-            q_lora, _ = self.wq_a(x_linear)
-            qkv_a = None
+        _fused_wqkv_done = False
+        _q_for_wqb_pre = None
+        _kv_pre = None
+        if (
+            _DSV41_FUSED_ATTN_CHAINS
+            and self.fuse_wqa_wkv
+            and hasattr(x_linear, "q")
+            and hasattr(x_linear, "scale")
+            and self.q_lora_rank == 1280
+            and self.head_dim == 512
+            and 0 < x_linear.q.shape[0] <= 128
+            and getattr(self.wqkv_a, "weight", None) is not None
+            and self.wqkv_a.weight.dtype == torch.int8
+            and getattr(self.wqkv_a, "weight_scale", None) is not None
+            and (forward_batch.forward_mode.is_decode_or_idle() or forward_batch.forward_mode.is_target_verify())
+            and not (dsa_use_prefill_cp(forward_batch) if _is_hcu else is_cp_active(forward_batch))
+            and not in_replay_tail_graph()
+        ):
+            from aiter.ops.dsv41_attn_fused import wqkv_a_fused_qnorm_int8
+            from hcu_sglang.layers.fused_rms_quant import Int8QuantizedInput
+
+            _fres = wqkv_a_fused_qnorm_int8(
+                x_linear.q,
+                x_linear.scale,
+                self.wqkv_a.weight,
+                self.wqkv_a.weight_scale,
+                self.q_norm.weight,
+                self.q_norm.variance_epsilon,
+            )
+            if _fres is not None:
+                q_lora, _q_i8, _q_s, _kv_pre = _fres
+                _q_for_wqb_pre = Int8QuantizedInput(_q_i8, _q_s, x.dtype)
+                qkv_a = None
+                _fused_wqkv_done = True
+        if not _fused_wqkv_done:
+            if self.fuse_wqa_wkv:
+                qkv_a, _ = self.wqkv_a(x_linear)
+                q_lora = qkv_a[..., : self.q_lora_rank]
+            else:
+                q_lora, _ = self.wq_a(x_linear)
+                qkv_a = None
 
         # HCU shards inputs through legacy DSA CP, not the generic CP strategy.
         use_cp = (
@@ -1646,7 +1698,10 @@ class MQALayer(MqaAttentionBase):
                         get_parallel().attn_cp_size,
                         forward_batch,
                     )
-            q_lora, q_for_wqb = self._normalize_q_lora(q_lora)
+            if _fused_wqkv_done:
+                q_for_wqb = _q_for_wqb_pre
+            else:
+                q_lora, q_for_wqb = self._normalize_q_lora(q_lora)
             if _is_hip and not _is_hcu:
                 q, q_lora, fuse_q_rope = _hip.compute_q_b(
                     self, q_lora, q_for_wqb, positions, q_out, unified, use_cp
@@ -1733,6 +1788,7 @@ class MQALayer(MqaAttentionBase):
                     attn_backend,
                     qkv_a=qkv_a,
                     q_rope=q if fuse_q_rope else None,
+                    kv_pre=_kv_pre,
                 )
                 kv = None
 

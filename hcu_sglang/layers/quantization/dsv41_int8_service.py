@@ -16,6 +16,9 @@ import triton.language as tl
 
 from sglang.srt.environ import envs
 
+_DSV41_FUSED_ATTN_CHAINS = os.environ.get("SGLANG_HCU_DSV41_FUSED_ATTN_CHAINS", "0") == "1"
+_DSV41_DRAFT_OPT = os.environ.get("SGLANG_HCU_DSV41_DRAFT_OPT", "0") == "1"
+
 _OPERATORS = (
     "dsv41_int8_quantize_out",
     "dsv41_int8_gemm_out",
@@ -514,7 +517,7 @@ def _project_packed(
             or xs.shape != (m, groups, 1) or xs.dtype != torch.float32
             or not xs.is_contiguous() or q.device != x.device or xs.device != x.device):
         raise ValueError("Invalid pitched WoA INT8 operand")
-    if role == "markov_full" and dtype == torch.bfloat16 and m in (20, 32):
+    if role == "markov_full" and dtype == torch.bfloat16 and (m in (20, 32) or (_DSV41_DRAFT_OPT and m == 16)):
         from .dsv41_decode_gemm import try_markov
 
         result = try_markov(q, packed, xs, s, _layout(role, m, groups, rank, k))
@@ -524,6 +527,11 @@ def _project_packed(
     raw = torch.empty((m, groups, rank), device=x.device, dtype=torch.int32)
     _load().gemm(q, packed, raw, plan)
     if quantize_output:
+        if _DSV41_FUSED_ATTN_CHAINS and groups == 8 and rank == 1024 and dtype == torch.bfloat16:
+            from aiter.ops.dsv41_attn_fused import fast_woa_scale_quant_8192
+
+            q_out, scale_out = fast_woa_scale_quant_8192(raw, xs, s)
+            return None, q_out, scale_out
         from lightop.quant import scale_per_token_quant_int8
 
         return scale_per_token_quant_int8(

@@ -467,6 +467,13 @@ class _ModelMethods:
         torch.cuda.empty_cache()
 
     def project_target_hidden(self, main_hidden: torch.Tensor) -> torch.Tensor:
+        if os.environ.get("SGLANG_HCU_DSV41_DRAFT_OPT", "0") == "1" and main_hidden.shape[0] <= 128:
+            from aiter.ops.dsv41_attn_fused import main_proj_w8a8
+            w = getattr(self.stages[0].main_proj, "weight", None)
+            if w is not None and w.dtype == torch.bfloat16:
+                projected = main_proj_w8a8(main_hidden, w)
+                if projected is not None:
+                    return self.stages[0].main_norm(projected)
         projected, _ = self.stages[0].main_proj(main_hidden)
         return self.stages[0].main_norm(projected)
 
@@ -2666,6 +2673,69 @@ def around_accept_and_finalize(original, self, *args, **kwargs):
     return original(self, *args, **kwargs)
 
 
+def around_markov_launch_partial(
+    original,
+    base_logits,
+    bias,
+    *,
+    width,
+    store,
+    temperatures,
+    key,
+    offset,
+    step,
+    step_dtype,
+    has_sampled_rows,
+    vocab_start=0,
+    select=True,
+):
+    if (
+        os.environ.get("SGLANG_HCU_DSV41_DRAFT_OPT", "0") == "1"
+        and base_logits.is_cuda
+        and base_logits.dtype in (torch.bfloat16, torch.float32)
+        and (bias is None or bias.dtype in (torch.bfloat16, torch.float32))
+        and (store is None or store.dtype == base_logits.dtype)
+        and step_dtype in (torch.float32, torch.bfloat16)
+        and base_logits.stride(1) == 1
+        and (bias is None or bias.stride(1) == 1)
+        and (store is None or store.stride(1) == 1)
+    ):
+        try:
+            from aiter.ops.dsv41_draft_opt import fast_markov_sample_partial
+
+            round_code = 1 if step_dtype == torch.bfloat16 else 0
+            return fast_markov_sample_partial(
+                bias,
+                base_logits,
+                temperatures,
+                offset,
+                store,
+                int(width),
+                int(vocab_start),
+                int(key) & 0xFFFFFFFFFFFFFFFF,
+                int(step),
+                round_code,
+                bool(select),
+                bool(has_sampled_rows is not False),
+            )
+        except Exception:
+            pass
+    return original(
+        base_logits,
+        bias,
+        width=width,
+        store=store,
+        temperatures=temperatures,
+        key=key,
+        offset=offset,
+        step=step,
+        step_dtype=step_dtype,
+        has_sampled_rows=has_sampled_rows,
+        vocab_start=vocab_start,
+        select=select,
+    )
+
+
 def register_hooks():
     global _REGISTERED
     if _REGISTERED or not is_hcu():
@@ -2675,6 +2745,11 @@ def register_hooks():
     HookRegistry.register(
         'sglang.srt.speculative.dspark_components.dspark_verify.TargetVerifyExecutor.accept_and_finalize',
         around_accept_and_finalize,
+        HookType.AROUND,
+    )
+    HookRegistry.register(
+        'sglang.kernels.ops.speculative.dspark.markov_sample._launch_partial',
+        around_markov_launch_partial,
         HookType.AROUND,
     )
     V.TargetVerifyResult = _TargetVerifyResult

@@ -11,7 +11,10 @@ from __future__ import annotations
 from functools import cached_property
 from typing import TYPE_CHECKING, Optional, Tuple, Union
 
+import os
 import torch
+
+_DSV41_DRAFT_OPT = os.environ.get("SGLANG_HCU_DSV41_DRAFT_OPT", "0") == "1"
 
 from sglang.srt.layers.moe import get_moe_a2a_backend
 from sglang.srt.layers.quantization.mxfp4_flashinfer_trtllm_moe import (
@@ -562,9 +565,47 @@ class NonCudaDSparkMixin(NonCudaDecoderMixin):
         forward_batch: ForwardBatch,
         prev_pre: Optional[torch.Tensor],
     ) -> Tuple[torch.Tensor, torch.Tensor]:
-        # The draft stages run the plain four steps: no fused post, no seams, so
-        # they need nothing from `bind_next` and never hand anything forward.
         assert self.attn_hc is not None and self.ffn_hc is not None
+        if (
+            _DSV41_DRAFT_OPT
+            and getattr(self, "hc_boundary_fused", False)
+            and hidden_states.ndim == 3
+            and hidden_states.shape[1] == 4
+            and hidden_states.shape[2] == 5120
+            and hidden_states.dtype == torch.bfloat16
+            and (forward_batch.forward_mode.is_decode_or_idle() or forward_batch.forward_mode.is_target_verify())
+        ):
+            residual, x, attn_coefficients = make_amd_hc_boundary(
+                self,
+                None,
+                hidden_states,
+                None,
+                None,
+                prev_pre,
+                self.hc_attn_fn,
+                self.hc_attn_scale,
+                self.hc_attn_base,
+            )
+            from hcu_sglang.models.deepseek.current_v4.execution.fused_mhc import norm_hosting_sinkhorn
+            x = norm_hosting_sinkhorn(self.input_layernorm, x, attn_coefficients)
+            with self.self_attn.maybe_use_decode_attn_tp(forward_batch):
+                x = self.self_attn(positions, x, forward_batch)
+            residual, x, ffn_coefficients = make_amd_hc_boundary(
+                self,
+                x,
+                residual,
+                attn_coefficients.post,
+                attn_coefficients.comb,
+                attn_coefficients.pre,
+                self.hc_ffn_fn,
+                self.hc_ffn_scale,
+                self.hc_ffn_base,
+            )
+            x = _gfx95_dense_post_attention_norm(self, x, ffn_coefficients)
+            x = self._run_ffn(x, forward_batch)
+            ffn_pre, ffn_post, ffn_comb = ffn_coefficients.tensors()
+            hidden_states = self.hc_post(x, residual, ffn_post, ffn_comb)
+            return hidden_states, ffn_pre
         stats_stream = None
         if mhc.use_stats_stream(self.hc_cfg, forward_batch, hidden_states):
             stats_stream = self.hc_stats_stream

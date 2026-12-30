@@ -1,4 +1,8 @@
+import os
 from functools import lru_cache
+
+_DSV41_FUSED_ATTN_CHAINS = os.environ.get("SGLANG_HCU_DSV41_FUSED_ATTN_CHAINS", "0") == "1"
+_DSV41_DRAFT_OPT = os.environ.get("SGLANG_HCU_DSV41_DRAFT_OPT", "0") == "1"
 
 import torch
 from sglang.srt.environ import envs
@@ -48,6 +52,31 @@ def try_scaled_mm(x, w, xs, ws):
     m, k = x.shape
     n = w.shape[0]
     shape = (m, n, k)
+    if _DSV41_FUSED_ATTN_CHAINS and _valid(x, x.device, torch.int8) and _valid(w, x.device, torch.int8) and _valid(xs, x.device, torch.float32) and _valid(ws, x.device, torch.float32) and xs.numel() == m and ws.numel() == n:
+        if n == 32768 and k == 1280 and 64 < m <= 128:
+            from aiter.ops.dsv41_attn_fused import wq_b_panel_gemm
+            key = (x.device, "int8_panel_wqb", m, n, k)
+            if _can_launch(key):
+                res = wq_b_panel_gemm(x, xs, w, ws)
+                if res is not None:
+                    _warmed.add(key)
+                    return res
+        elif n == 5120 and k == 8192 and m in (80, 96):
+            from aiter.ops.dsv41_attn_fused import wo_b_panel_gemm
+            key = (x.device, "int8_panel_wob", m, n, k)
+            if _can_launch(key):
+                res = wo_b_panel_gemm(x, xs, w, ws)
+                if res is not None:
+                    _warmed.add(key)
+                    return res
+        elif ((n == 4608 and k == 5120) or (n == 5120 and k == 2304)) and m in (80, 96):
+            from aiter.ops.dsv41_attn_fused import panel_gemm_128
+            key = (x.device, "int8_panel_shared", m, n, k)
+            if _can_launch(key):
+                res = panel_gemm_128(x, xs, w, ws)
+                if res is not None:
+                    _warmed.add(key)
+                    return res
     from . import dsv41_gemm_specializations as tuned
 
     specialized = shape in tuned.PANEL or shape in tuned.SPLIT
@@ -101,7 +130,7 @@ def try_linear(x, w, *, fp32_output=False):
 
 
 def try_markov(q, packed, xs, ws, layout):
-    if not _enabled(q) or q.ndim != 3 or q.shape[0] not in (20, 32):
+    if not _enabled(q) or q.ndim != 3 or (q.shape[0] not in (20, 32) and not (_DSV41_DRAFT_OPT and q.shape[0] == 16)):
         return None
     m = q.shape[0]
     if q.shape != (m, 1, 256) or q.stride() != (256, 256, 1):
