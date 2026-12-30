@@ -8855,3 +8855,11 @@ BW1100 另通过安装后的插件 wheel 和 MiniMax-H3 注意力核心的合成
 在 `minimax_h3.py` 和 `qknorm_rope.py` 的架构判断中加入 `gfx92a`，沿用 `gfx936` 的分发逻辑。短序列的 BF16 Q/K 归一化仍检查上游内核能力。Q/K 归一化与 RoPE 联合探测仅在 MiniMax-H3 Attention 构造期间有效。上游探测失败时保留原有回退路径，四头内核的适用范围不变。
 
 在 SGLang 0.5.22 上，修改前新增的两个 `gfx92a` 子用例均失败。修改后 `test_minimax_h3_qknorm_dispatch.py` 与 `test_diffusion_plugin_registration.py` 共 12 项通过，覆盖设备后缀、`gfx936` 原路径、`gfx938` 回退和构造异常后的状态恢复。搭配支持 `gfx92a` 的 HCU Adapter，在单卡上单独对照 BF16 融合内核与 PyTorch 参考计算，短序列长度为 37，RoPE 序列长度为 17 和 37760，Q、K 的相对 L2 误差均低于 0.01，V 保持不变。本次未复测整模性能和多卡生成。
+
+## 2026-12-30 · 修复分块计算 logprob 时的可选参数透传
+
+对照 SGLang 0.5.22 的分块调用和处理器签名，核查了 10 处 `logits_processor` 注册，未发现直接注册到 `logprob_processor` 的钩子。仅修改 `prefill_output.py` 中的 `_around_get_logits`，将额外位置参数和关键字参数原样传给被包装的方法。跳过 extend logits 和采样时仍返回形状为 `(0, vocab_size)` 的 FP32 空张量。
+
+在 `test_hcu_runtime.py` 中新增的 3 项回归测试修复前均触发 `TypeError`，修复后该文件 10 项全部通过。另在 CPU 上提取上游分块调用与 `_get_logits` 方法，使用上游钩子包装函数，替代并行通信和输出层计算，验证单块启用缓冲区、多块禁用缓冲区、偏置透传及短路行为。
+
+L0 通过。全量单测运行 528 项，跳过 85 项，1 项失败、15 项报错。相同环境下干净基线运行 525 项，跳过数、失败和报错项一致，涉及 LTX 投影断言、AITER 和 orjson 依赖缺失及 SGLang 导入异常。未验证 HCU 实机、Graph 重放和整模服务。

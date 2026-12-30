@@ -6,14 +6,70 @@ from __future__ import annotations
 import ast
 import json
 import os
-import tempfile
-from pathlib import Path
+import runpy
 import subprocess
 import sys
+import tempfile
 import unittest
-from unittest.mock import patch
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class PrefillOutputTests(unittest.TestCase):
+    def setUp(self):
+        try:
+            import torch
+        except ModuleNotFoundError:
+            torch = None
+        self.torch = torch
+        modules = {
+            "torch": torch or SimpleNamespace(float32=object()),
+            "sglang.srt.layers.logits_processor": SimpleNamespace(LogitsProcessorOutput=object),
+            "hcu_sglang.utils.detection": SimpleNamespace(is_hcu=lambda: True),
+        }
+        with patch.dict(sys.modules, modules):
+            self.get_logits = runpy.run_path(str(ROOT / "hcu_sglang/prefill_output.py"))[
+                "_around_get_logits"
+            ]
+        self.processor = SimpleNamespace(vocab_size=17)
+        self.original = Mock()
+
+    def test_get_logits_forwards_optional_arguments(self):
+        inputs = (self.processor, object(), object(), SimpleNamespace())
+        bias = object()
+        for args, kwargs in [
+            ((bias, False), {}),
+            ((), {"embedding_bias": bias, "use_logits_buffer": False}),
+        ]:
+            with self.subTest(args=args, kwargs=kwargs):
+                self.original.reset_mock()
+                result = self.get_logits(self.original, *inputs, *args, **kwargs)
+                self.original.assert_called_once_with(*inputs, *args, **kwargs)
+                self.assertIs(result, self.original.return_value)
+
+    def test_get_logits_forwards_chunk_buffer_flag(self):
+        inputs = (self.processor, object(), object(), SimpleNamespace())
+        for num_chunks in (1, 2):
+            with self.subTest(num_chunks=num_chunks):
+                self.original.reset_mock()
+                self.get_logits(self.original, *inputs, use_logits_buffer=num_chunks == 1)
+                self.original.assert_called_once_with(*inputs, use_logits_buffer=num_chunks == 1)
+
+    def test_get_logits_skips_extend_with_optional_arguments(self):
+        if self.torch is None:
+            self.skipTest("requires Torch")
+        states = self.torch.empty((3, 4), dtype=self.torch.float16)
+        result = self.get_logits(
+            self.original, self.processor, states, object(),
+            SimpleNamespace(skip_extend_logits_and_sample=True),
+            embedding_bias=self.torch.zeros(17), use_logits_buffer=False,
+        )
+        self.original.assert_not_called()
+        self.assertEqual(result.shape, (0, self.processor.vocab_size))
+        self.assertEqual(result.dtype, self.torch.float32)
 
 
 class HcuRuntimeTests(unittest.TestCase):
