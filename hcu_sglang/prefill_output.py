@@ -70,10 +70,10 @@ def _around_get_pruned_states(
     )
 
 
-def _around_get_logits(original, self, hidden_states, lm_head, logits_metadata):
+def _around_get_logits(original, self, hidden_states, lm_head, logits_metadata, *args, **kwargs):
     if is_hcu() and getattr(logits_metadata, "skip_extend_logits_and_sample", False):
         return hidden_states.new_empty((0, self.vocab_size), dtype=torch.float32)
-    return original(self, hidden_states, lm_head, logits_metadata)
+    return original(self, hidden_states, lm_head, logits_metadata, *args, **kwargs)
 
 
 def register_hooks():
