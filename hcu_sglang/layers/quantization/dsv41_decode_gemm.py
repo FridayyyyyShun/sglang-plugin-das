@@ -108,6 +108,22 @@ def try_linear(x, w, *, fp32_output=False):
     if k == 0:
         return None
     m = x.numel() // k
+    if (
+        _DSV41_DRAFT_OPT
+        and not fp32_output
+        and n == 5120
+        and k == 15360
+        and 0 < m <= 128
+        and _valid(x, x.device, torch.bfloat16)
+        and _valid(w, x.device, torch.bfloat16)
+    ):
+        key_mp = (x.device, "main_proj_w8a8", m, n, k)
+        if _can_launch(key_mp):
+            from aiter.ops.dsv41_attn_fused import main_proj_w8a8
+            res_mp = main_proj_w8a8(x.view(m, k), w)
+            if res_mp is not None:
+                _warmed.add(key_mp)
+                return res_mp.view(*x.shape[:-1], n)
     config = (ROUTER if fp32_output else BF16).get((m, n, k))
     if config is None:
         return None

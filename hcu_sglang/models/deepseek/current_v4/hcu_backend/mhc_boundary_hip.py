@@ -939,8 +939,8 @@ def _hc_boundary_partials(
     if (
         _HC_BOUNDARY_LIGHTOP_WAVE4
         and not prefill
-        and 6 <= m <= 192
-        and m % 6 == 0
+        and 5 <= m <= 192
+        and (m % 6 == 0 or (os.environ.get("SGLANG_HCU_DSV41_DRAFT_OPT", "0") == "1" and m % 5 == 0))
         and (h, hc_mult, mix) == (5120, 4, 24)
         and residual.dtype == torch.bfloat16
         and dev.type == "cuda"

@@ -1,3 +1,4 @@
+import os
 # Modifications Copyright 2026 Hygon Information Technology Co., Ltd.
 #
 # Hygon modifications to this file are licensed under the Apache License,
@@ -3238,8 +3239,8 @@ def _rmsnorm_per_token_quant_with_sinkhorn(
     if (
         _LIGHTOP_RMS_INT8_SINKHORN
         and not coefficients.materialized
-        and 6 <= M <= 192
-        and M % 6 == 0
+        and 5 <= M <= 192
+        and (M % 6 == 0 or (os.environ.get("SGLANG_HCU_DSV41_DRAFT_OPT", "0") == "1" and M % 5 == 0))
         and K == 5120
         and q_dtype == torch.int8
         and q_max == 127.0
