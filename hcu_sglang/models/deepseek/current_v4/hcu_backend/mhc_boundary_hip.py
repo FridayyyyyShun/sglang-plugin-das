@@ -41,6 +41,16 @@ _HC_BOUNDARY_LIGHTOP_WAVE4 = (
 
 
 @cache_once
+def _hc_boundary_wave4_shared_add_op():
+    try:
+        from aiter.ops.dsv4_mhc_gfx938 import hc_boundary_partial_wave4_shared_add_out
+
+        return hc_boundary_partial_wave4_shared_add_out
+    except (ImportError, OSError, AttributeError):
+        return None
+
+
+@cache_once
 def _hc_boundary_wave4_op():
     import warnings
 
@@ -936,6 +946,17 @@ def _hc_boundary_partials(
         return part_mix, part_sq
     if prefill is None:
         prefill = _hc_boundary_use_prefill(m, has_post, has_combine, x)
+    if x is not None and hasattr(x, "_dsv41_deferred_shared_add") and not (
+        _HC_BOUNDARY_LIGHTOP_WAVE4
+        and not prefill
+        and 5 <= m <= 192
+        and (m % 6 == 0 or (os.environ.get("SGLANG_HCU_DSV41_DRAFT_OPT", "0") == "1" and m % 5 == 0))
+        and (h, hc_mult, mix) == (5120, 4, 24)
+        and residual.dtype == torch.bfloat16
+        and dev.type == "cuda"
+    ):
+        _x_sh, _s_alpha = x._dsv41_deferred_shared_add
+        x = _x_sh.add_(x, alpha=_s_alpha)
     if (
         _HC_BOUNDARY_LIGHTOP_WAVE4
         and not prefill
@@ -945,6 +966,34 @@ def _hc_boundary_partials(
         and residual.dtype == torch.bfloat16
         and dev.type == "cuda"
     ):
+        _sadd = getattr(x, "_dsv41_deferred_shared_add", None) if x is not None else None
+        if _sadd is not None:
+            _x_sh, _s_alpha = _sadd
+            _op_sadd = _hc_boundary_wave4_shared_add_op()
+            if (
+                _op_sadd is not None
+                and pre_prev is not None
+                and residual_out is not None
+                and y is not None
+                and _op_sadd(
+                    x,
+                    _x_sh,
+                    _s_alpha,
+                    residual,
+                    post_in,
+                    comb_in,
+                    pre_prev,
+                    hc_fn,
+                    residual_out,
+                    y,
+                    part_mix,
+                    part_sq,
+                )
+            ):
+                _log_aiter_hc_boundary_partial_wave4_out()
+                return part_mix, part_sq
+            # Safe fallback if AITER shared_add path didn't match
+            x = _x_sh.add_(x, alpha=_s_alpha)
         op = _hc_boundary_wave4_op()
         if op is not None and op(
             x,

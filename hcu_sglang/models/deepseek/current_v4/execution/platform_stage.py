@@ -15,6 +15,7 @@ import os
 import torch
 
 _DSV41_DRAFT_OPT = os.environ.get("SGLANG_HCU_DSV41_DRAFT_OPT", "0") == "1"
+_DSV41_FRAMEWORK_OPT = os.environ.get("SGLANG_HCU_DSV41_FRAMEWORK_OPT", "0") == "1"
 
 from sglang.srt.layers.moe import get_moe_a2a_backend
 from sglang.srt.layers.quantization.mxfp4_flashinfer_trtllm_moe import (
@@ -741,13 +742,21 @@ def forward_hc_pre_from_prev_fused_boundary(
     )
     x = _gfx95_dense_post_attention_norm(layer, x, ffn_coefficients)
     mhc = moe_mhc_fusion(layer, residual, ffn_coefficients, forward_batch)
-    x = layer._run_moe_ffn_dp_sync(
-        x,
-        forward_batch,
-        input_ids=input_ids,
-        input_ids_global=input_ids_global,
-        return_moe_output=mhc is not None,
-    )
+    _defer_sadd = _DSV41_FRAMEWORK_OPT and defer_post and mhc is None
+    if _defer_sadd:
+        import hcu_sglang.layers.moe.mega_moe as _mm_mod
+        _mm_mod._DEFER_SHARED_ADD = True
+    try:
+        x = layer._run_moe_ffn_dp_sync(
+            x,
+            forward_batch,
+            input_ids=input_ids,
+            input_ids_global=input_ids_global,
+            return_moe_output=mhc is not None,
+        )
+    finally:
+        if _defer_sadd:
+            _mm_mod._DEFER_SHARED_ADD = False
     ffn_pre, ffn_post, ffn_comb = ffn_coefficients.tensors()
     if mhc is not None:
         # The MoE TP path honors the deferred output under moe_mhc_fusion's gates;

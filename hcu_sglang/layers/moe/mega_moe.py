@@ -78,6 +78,7 @@ _MEGA_MOE_HCU_NORMAL_LL_TOKEN_THRESHOLD = 496
 _MEGA_MOE_HCU_K3_TAIL_REDUCE_ENV = "K3_USE_ASM_TAIL_REDUCE"
 
 logger = logging.getLogger(__name__)
+_DEFER_SHARED_ADD = False
 
 
 def _disable_hcu_megamoe_asm_tail_reduce_default() -> None:
@@ -674,6 +675,15 @@ def forward_mega_moe(
                 ).apply_routed_scaling_factor_on_output
                 else float(moe.routed_scaling_factor)
             )
+            if (
+                _DEFER_SHARED_ADD
+                and shared_output.shape == y.shape
+                and shared_output.dtype == y.dtype
+                and y.is_contiguous()
+                and shared_output.is_contiguous()
+            ):
+                y._dsv41_deferred_shared_add = (shared_output, routed_scale)
+                return y
             if (
                 routed_scale != 1.0
                 and shared_output.shape == y.shape

@@ -198,6 +198,23 @@ def maybe_copy_inplace(dst, *, src) -> None:
     if dst is not None:
         dst.copy_(src)
 
+import os as _os
+import triton as _triton
+import triton.language as _tl
+
+@_triton.jit
+def _expand_index_page_table_kernel(
+    SRC, DST, N_IN, N_OUT, BLOCKS_PER_PAGE: _tl.constexpr, BLOCK: _tl.constexpr
+):
+    row = _tl.program_id(0)
+    col = _tl.program_id(1) * BLOCK + _tl.arange(0, BLOCK)
+    mask = col < N_OUT
+    src_col = col // BLOCKS_PER_PAGE
+    off = col - src_col * BLOCKS_PER_PAGE
+    base = _tl.load(SRC + row * N_IN + src_col, mask=mask, other=0)
+    _tl.store(DST + row * N_OUT + col, base * BLOCKS_PER_PAGE + off, mask=mask)
+
+
 def expand_index_page_table(page_table: torch.Tensor, *, full_page_size: int, compress_ratio: int, index_page_size: int) -> torch.Tensor:
     """Block table of a low-ratio indexer-K pool, which pages at `index_page_size`
     slots: [bs, n] -> [bs, n * blocks_per_page] int32. The kernel reads compressed
@@ -210,6 +227,20 @@ def expand_index_page_table(page_table: torch.Tensor, *, full_page_size: int, co
     if blocks_per_page == 1:
         return page_table
     (bs, n) = page_table.shape
+    if (
+        _os.environ.get("SGLANG_HCU_DSV41_FRAMEWORK_OPT", "0") == "1"
+        and page_table.is_cuda
+        and page_table.dtype == torch.int32
+        and page_table.is_contiguous()
+        and bs > 0
+        and n > 0
+    ):
+        n_out = n * blocks_per_page
+        out = torch.empty((bs, n_out), dtype=torch.int32, device=page_table.device)
+        _expand_index_page_table_kernel[(bs, _triton.cdiv(n_out, 512))](
+            page_table, out, n, n_out, blocks_per_page, 512, num_warps=4
+        )
+        return out
     base = page_table.to(torch.int64) * blocks_per_page
     offsets = torch.arange(blocks_per_page, device=page_table.device, dtype=torch.int64)
     expanded = base.unsqueeze(-1) + offsets
